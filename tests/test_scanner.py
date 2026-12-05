@@ -152,7 +152,7 @@ class TestSarif(unittest.TestCase):
         run = sarif["runs"][0]
         driver = run["tool"]["driver"]
         self.assertEqual(driver["name"], "ai-vuln-scanner")
-        self.assertEqual(driver["version"], "0.4.0")
+        self.assertEqual(driver["version"], "0.5.0")
         self.assertEqual(driver["informationUri"], "https://github.com/VulnDreamer/ai-vuln-scanner")
         # One rule per known vulnerability type, stable IDs.
         self.assertEqual(len(driver["rules"]), 8)

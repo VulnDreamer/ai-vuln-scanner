@@ -1,0 +1,154 @@
+name: "AI Vuln Scanner"
+description: >-
+  Scan Python code for likely vulnerabilities (SQL injection, XSS,
+  command injection, path traversal, SSRF, hardcoded secrets,
+  insecure deserialization, code injection) with heuristic rules +
+  AST taint tracking. No API key, standard library only. Emits
+  SARIF for GitHub code scanning by default.
+author: "VulnDreamer"
+branding:
+  icon: "shield"
+  color: "red"
+
+inputs:
+  path:
+    description: >-
+      File or directory to scan, relative to the workspace
+      (your checked-out repository). An absolute path is used as-is.
+    required: false
+    default: "."
+  min-severity:
+    description: >-
+      Only report findings at or above this severity
+      (High, Medium, or Low). Empty means report everything.
+    required: false
+    default: ""
+  format:
+    description: >-
+      Report format: sarif (default, for GitHub code scanning),
+      json, or text. JSON/text reports are printed to the job log;
+      SARIF is written to the sarif-file output path.
+    required: false
+    default: "sarif"
+  sarif-file:
+    description: >-
+      Where to write the SARIF report, relative to the workspace.
+      Only written when format is sarif. Upload it with
+      github/codeql-action/upload-sarif (needs the
+      security-events: write permission in your workflow).
+    required: false
+    default: "results.sarif"
+  fail-on-findings:
+    description: >-
+      "true" (default): the step fails when findings remain after
+      filtering, so the job acts as a security gate. Set "false"
+      for report-only runs. Either way the report is written and
+      the outputs are set before the step fails, so a later
+      upload-sarif step with `if: always()` still runs.
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version used to run the scanner (3.10+)."
+    required: false
+    default: "3.12"
+
+outputs:
+  sarif-file:
+    description: "Path of the SARIF report (written when format is sarif)."
+    value: ${{ steps.scan.outputs.sarif-file }}
+  findings-count:
+    description: "Number of findings reported, after severity/ignore filtering."
+    value: ${{ steps.scan.outputs.findings-count }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python ${{ inputs.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Scan with ai-vuln-scanner
+      id: scan
+      shell: bash
+      env:
+        # Inputs go through env, never interpolated into the script,
+        # so a path with spaces or shell metacharacters is safe.
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
+      run: |
+        set -u
+        # The scanner code lives in this action's checkout
+        # ($GITHUB_ACTION_PATH); the code being scanned lives in
+        # the caller's workspace ($GITHUB_WORKSPACE). Run from the
+        # workspace so SARIF artifact URIs are repo-relative and a
+        # .ai-vuln-scanner-ignore in the caller's repo is picked up.
+        cd "$GITHUB_WORKSPACE"
+
+        case "$INPUT_FORMAT" in
+          sarif|json|text) ;;
+          *) echo "::error::format must be sarif, json, or text (got '$INPUT_FORMAT')"; exit 2 ;;
+        esac
+        case "$INPUT_FAIL_ON_FINDINGS" in
+          true|false) ;;
+          *) echo "::error::fail-on-findings must be true or false (got '$INPUT_FAIL_ON_FINDINGS')"; exit 2 ;;
+        esac
+
+        case "$INPUT_PATH" in
+          /*) target="$INPUT_PATH" ;;
+          *)  target="$GITHUB_WORKSPACE/$INPUT_PATH" ;;
+        esac
+
+        if [ "$INPUT_FORMAT" = "sarif" ]; then
+          report_file="$INPUT_SARIF_FILE"
+        else
+          report_file="$(mktemp)"
+        fi
+
+        args=(--format "$INPUT_FORMAT" --output "$report_file")
+        if [ -n "$INPUT_MIN_SEVERITY" ]; then
+          args+=(--min-severity "$INPUT_MIN_SEVERITY")
+        fi
+
+        # Scanner exit codes: 0 clean, 1 findings, 2 usage error.
+        python "$GITHUB_ACTION_PATH/scanner.py" "$target" "${args[@]}"
+        status=$?
+
+        if [ "$status" -gt 1 ]; then
+          echo "::error::ai-vuln-scanner failed with exit code $status"
+          exit "$status"
+        fi
+
+        if [ "$INPUT_FORMAT" != "sarif" ]; then
+          cat "$report_file"
+        fi
+
+        # Findings count, parsed from whichever report was produced.
+        findings_count="$(python - "$INPUT_FORMAT" "$report_file" <<'PYEOF'
+        import json, re, sys
+        fmt, path = sys.argv[1], sys.argv[2]
+        text = open(path, encoding="utf-8").read()
+        if fmt == "sarif":
+            print(len(json.loads(text)["runs"][0]["results"]))
+        elif fmt == "json":
+            print(json.loads(text)["summary"]["total_findings"])
+        else:
+            m = re.search(r"Findings: (\d+)", text)
+            print(m.group(1) if m else 0)
+        PYEOF
+        )"
+
+        {
+          echo "sarif-file=$INPUT_SARIF_FILE"
+          echo "findings-count=$findings_count"
+        } >> "$GITHUB_OUTPUT"
+        echo "ai-vuln-scanner: $findings_count finding(s) in $INPUT_PATH"
+
+        if [ "$status" -eq 1 ] && [ "$INPUT_FAIL_ON_FINDINGS" = "true" ]; then
+          echo "::error::ai-vuln-scanner found $findings_count finding(s); failing the step (set fail-on-findings: false for report-only)."
+          exit 1
+        fi
+        exit 0

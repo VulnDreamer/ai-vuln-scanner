@@ -1,0 +1,26 @@
+# Packaging metadata. The scanner still runs from a plain checkout
+# with no install (`python scanner.py ...`); this file exists so
+# pre-commit (language: python) and pip can install the
+# `ai-vuln-scanner` console script into an isolated environment.
+# Keep `version` in sync with src/ai_vuln_scanner/__init__.py.
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-vuln-scanner"
+version = "0.5.0"
+description = "Python code vulnerability scanner: heuristic rules + AST taint tracking, SARIF output, GitHub Action, pre-commit hook and MCP server. Stdlib only, no API key."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = []
+
+[project.scripts]
+ai-vuln-scanner = "ai_vuln_scanner.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/VulnDreamer/ai-vuln-scanner"
+
+[tool.setuptools.packages.find]
+where = ["src"]

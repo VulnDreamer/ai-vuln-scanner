@@ -6,8 +6,9 @@ description: Scan Python code the user owns or is authorised to test for likely 
 # AI Vuln Scanner
 
 Heuristic / static-rule Python code vulnerability scanner with AST
-taint tracking (v4, on by default), local triage by default and
-optional LLM triage.
+taint tracking (on by default), local triage by default and
+optional LLM triage. v5 (0.5.0) also ships a GitHub Action, a
+pre-commit hook, and an MCP server (see "Other ways to run it").
 Repository: https://github.com/VulnDreamer/ai-vuln-scanner
 
 Findings are *likely* vulnerabilities, not proof. Verify each one in
@@ -35,9 +36,11 @@ Python 3.10+, standard library only, no API key, no network by default.
 git clone https://github.com/VulnDreamer/ai-vuln-scanner.git
 cd ai-vuln-scanner
 
-# Scan a file or directory (text report)
+# Scan a file or directory (text report); several paths at once
+# are scanned into one report
 python scanner.py path/to/code.py
 python scanner.py path/to/project/
+python scanner.py file1.py file2.py src/
 
 # JSON output (best for agents parsing the result)
 python scanner.py path/to/project/ --json
@@ -159,8 +162,30 @@ python scanner.py examples/taint_example.py --no-ast
 # real taint flows above are missed without taint tracking
 ```
 
+## Other ways to run it (v5)
+
+- **MCP server** — `mcp_server.py` in the repo root speaks MCP
+  over stdio (JSON-RPC 2.0, stdlib only). If your client supports
+  MCP, prefer its tools over shelling out: `scan_code` (source
+  string, optional `filename` / `min_severity`), `scan_path`
+  (local file/directory), `list_rules` (8 types with CWE). Client
+  config: `{"mcpServers": {"ai-vuln-scanner": {"command": "python",
+  "args": ["/path/to/ai-vuln-scanner/mcp_server.py"]}}}`. Results
+  match the CLI `--json` report shape, secrets redacted.
+- **GitHub Action** — suggest this when the user wants the scan in
+  another repo's CI: `uses: VulnDreamer/ai-vuln-scanner@main`
+  (inputs `path`, `min-severity`, `format` sarif/json/text,
+  `sarif-file`, `fail-on-findings` default `"true"`,
+  `python-version`; outputs `sarif-file`, `findings-count`), then
+  `github/codeql-action/upload-sarif@v4` with `if: always()` and
+  the `security-events: write` permission. Full snippet in the
+  README.
+- **pre-commit** — hook id `ai-vuln-scanner` from
+  `https://github.com/VulnDreamer/ai-vuln-scanner` (pin `rev`);
+  it scans staged Python files and blocks the commit on findings.
+
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 39 tests
+python -m unittest discover -s tests -v   # 68 tests
 ```

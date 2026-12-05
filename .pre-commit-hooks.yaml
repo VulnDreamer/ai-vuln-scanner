@@ -1,0 +1,27 @@
+# pre-commit hook definition: https://pre-commit.com
+#
+# Consumer usage (.pre-commit-config.yaml in your repo):
+#
+#   repos:
+#     - repo: https://github.com/VulnDreamer/ai-vuln-scanner
+#       rev: main  # pin a commit SHA or tag for reproducibility
+#       hooks:
+#         - id: ai-vuln-scanner
+#
+# pre-commit installs this repo into an isolated Python env
+# (language: python + pyproject.toml) and runs the installed
+# `ai-vuln-scanner` console script with the staged Python
+# filenames appended (pass_filenames). The scanner exits 1 when
+# findings remain, which fails the hook / blocks the commit.
+# Extra CLI options can be passed via `args:` in the consumer
+# config, e.g. args: [--min-severity, High].
+- id: ai-vuln-scanner
+  name: AI Vuln Scanner
+  description: >-
+    Scan Python files for likely vulnerabilities (SQL injection,
+    XSS, command injection, path traversal, SSRF, hardcoded
+    secrets, insecure deserialization, code injection).
+  entry: ai-vuln-scanner
+  language: python
+  types: [python]
+  pass_filenames: true

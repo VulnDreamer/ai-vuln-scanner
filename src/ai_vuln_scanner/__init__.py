@@ -1,6 +1,6 @@
-"""AI code vulnerability scanner — v4."""
+"""AI code vulnerability scanner — v5."""
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 from .filtering import (  # noqa: F401
     IgnoreRule,

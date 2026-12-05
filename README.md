@@ -16,15 +16,17 @@ A small Python CLI code vulnerability scanner. Give it a Python file or
 directory and it reports likely vulnerabilities with a line number,
 severity, explanation, and a suggested fix.
 
-v4 combines heuristic / static rules with AST taint tracking
+It combines heuristic / static rules with AST taint tracking
 (source-to-sink data-flow analysis, see "AST taint tracking"
 below): fast, explainable, and it needs **no API key** by default.
 A local, no-network triage step cuts false positives, an optional
 OpenAI-compatible LLM triage can be enabled (see "LLM triage"
-below), and SARIF output, a severity filter, ignore files, and a
-CI workflow are included (see below).
+below), and SARIF output, a severity filter, and ignore files are
+included. v5 (0.5.0) adds three ways for other tools to run it: a
+**GitHub Action**, a **pre-commit hook**, and an **MCP server**
+for AI assistants — see below.
 
-## What v4 detects
+## What it detects
 
 | Type | Severity | Example |
 | --- | --- | --- |
@@ -142,6 +144,10 @@ cd ai-vuln-scanner
 # Scan one file (text report)
 python scanner.py examples/vulnerable_example.py
 
+# Scan several files/directories into one report (v5; this is
+# how the pre-commit hook passes staged filenames)
+python scanner.py file1.py file2.py src/
+
 # Scan a directory, JSON output
 python scanner.py examples/ --json
 
@@ -258,6 +264,99 @@ which the workflow already requests. If the upload fails with a
 permissions error, enable code scanning uploads in the repository
 Settings: **Settings > Code security > Code scanning**.
 
+## Use as a GitHub Action
+
+Run the scanner in any other repository's workflow and upload the
+SARIF to GitHub code scanning:
+
+```yaml
+name: Security scan
+on: [push, pull_request]
+
+permissions:
+  contents: read
+  security-events: write   # needed by upload-sarif
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Scan with ai-vuln-scanner
+        id: scan
+        uses: VulnDreamer/ai-vuln-scanner@main
+        with:
+          path: .                 # file/dir to scan, relative to your repo
+          # min-severity: High    # optional: only High and above
+          # format: sarif         # sarif (default) | json | text
+          # sarif-file: results.sarif
+          # fail-on-findings: "true"   # default; "false" = report-only
+          # python-version: "3.12"
+
+      - name: Upload SARIF to GitHub code scanning
+        if: always()   # upload even when the scan step failed the gate
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: ${{ steps.scan.outputs.sarif-file }}
+```
+
+It is a composite action (`action.yml` in this repo): it sets up
+Python and runs the scanner from the action's own checkout against
+your workspace, so SARIF paths are relative to your repo root and
+a `.ai-vuln-scanner-ignore` in your repo is picked up. By default
+(`fail-on-findings: "true"`) the step fails when findings remain,
+acting as a security gate — the SARIF file and the outputs
+(`sarif-file`, `findings-count`) are still produced first, hence
+`if: always()` on the upload step. Set `fail-on-findings: "false"`
+for report-only runs. With `format: json` or `text` the report is
+printed to the job log instead of written to `sarif-file`. Pin
+`@main` to a commit SHA if you want reproducible runs.
+
+## Use with pre-commit
+
+Add the hook to your repo's `.pre-commit-config.yaml`
+([pre-commit](https://pre-commit.com) framework):
+
+```yaml
+repos:
+  - repo: https://github.com/VulnDreamer/ai-vuln-scanner
+    rev: main   # pin a commit SHA or tag for reproducibility
+    hooks:
+      - id: ai-vuln-scanner
+        # args: [--min-severity, High]   # optional extra CLI options
+```
+
+pre-commit installs this repo into an isolated Python environment
+and runs the `ai-vuln-scanner` console script on the staged
+Python files. The hook fails (blocking the commit) when findings
+remain; a `.ai-vuln-scanner-ignore` in your repo is honoured.
+
+## Use as an MCP server
+
+`mcp_server.py` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server over stdio (JSON-RPC 2.0, standard library only — no `mcp`
+SDK to install), so MCP clients such as Claude Code or Cursor can
+call the scanner as tools: `scan_code` (scan a source string),
+`scan_path` (scan a local file/directory on the machine running
+the server), and `list_rules` (the 8 types with CWE/severity).
+Clone this repo, then point your client at it, e.g.:
+
+```json
+{
+  "mcpServers": {
+    "ai-vuln-scanner": {
+      "command": "python",
+      "args": ["/path/to/ai-vuln-scanner/mcp_server.py"]
+    }
+  }
+}
+```
+
+Tool results carry the same report shape as the CLI `--json`
+output (findings with line, severity, explanation, fix, and
+`taint_path`; hardcoded secrets redacted). No network, no API key.
+
 ## Tests
 
 ```bash
@@ -267,12 +366,17 @@ python -m unittest discover -s tests -v
 ## Project layout
 
 ```
-scanner.py                    # CLI entry point
+scanner.py                    # CLI entry point (runs from a checkout)
+action.yml                    # composite GitHub Action (v5)
+.pre-commit-hooks.yaml        # pre-commit hook definition (v5)
+mcp_server.py                 # MCP server, stdio JSON-RPC, stdlib only (v5)
+pyproject.toml                # packaging: ai-vuln-scanner console script
 skills/ai-vuln-scanner/
   SKILL.md                    # Agent Skill for AI assistants
 .github/workflows/ci.yml      # tests + scan + SARIF upload on push/PR
 .ai-vuln-scanner-ignore.example  # ignore-file template (copy to .ai-vuln-scanner-ignore)
 src/ai_vuln_scanner/
+  cli.py                      # CLI implementation (multi-path, v5)
   scanner.py                  # parse + scan files / directories, merge + triage
   rules.py                    # heuristic detectors (7 types)
   taint.py                    # v4 AST taint tracking (sources/sinks/sanitisers)
@@ -285,10 +389,20 @@ examples/
   taint_example.py            # flows only taint tracking catches (4 findings)
 tests/
   test_scanner.py             # unittest, stdlib only
+  test_mcp.py                 # MCP protocol + tools (v5)
+  test_integrations.py        # Action / pre-commit / multi-file CLI (v5)
 ```
 
 ## Version
 
+- **v5 (0.5.0)** — integrations: a composite GitHub Action
+  (`action.yml`, SARIF by default, `fail-on-findings` gate,
+  `sarif-file` / `findings-count` outputs), a pre-commit hook
+  (`.pre-commit-hooks.yaml` + `pyproject.toml` console script),
+  and an MCP server (`mcp_server.py`, stdio JSON-RPC 2.0, stdlib
+  only; `scan_code` / `scan_path` / `list_rules` tools). The CLI
+  now accepts several paths in one run (and `--version`); single
+  path behaviour and all example counts are unchanged.
 - **v4 (0.4.0)** — AST taint tracking (`taint.py`, on by default,
   `--no-ast` for v3 behaviour): flow-sensitive source-to-sink
   analysis with sanitisers, guards, helper-function summaries,
@@ -323,7 +437,10 @@ authorised to test; findings are heuristic; redact secrets).
 
 - More languages and more rules (e.g. more SSRF / secret patterns)
 - Cross-module taint tracking (summaries across files)
-- GitHub Action and pre-commit hook so other repos can run it in CI
+- ~~GitHub Action and pre-commit hook so other repos can run it in
+  CI~~ — done in v5, together with the MCP server
+- Publish releases (tagged versions for the Action / pre-commit
+  `rev`, PyPI package)
 
 ## Contributors
 

@@ -33,7 +33,7 @@ def _slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
-def build_report(results, tool_name="ai-vuln-scanner", version="0.4.0", ignored_count=0):
+def build_report(results, tool_name="ai-vuln-scanner", version="0.5.0", ignored_count=0):
     """Build a report dict from scan results.
 
     ``results`` is a list of (path, findings) tuples. Findings already
@@ -144,7 +144,7 @@ def render_sarif(report):
 
     Use ``json.dumps(render_sarif(report), indent=2)`` to write it.
     """
-    version = report.get("version", "0.4.0")
+    version = report.get("version", "0.5.0")
     findings = report.get("findings", [])
 
     rules = [
