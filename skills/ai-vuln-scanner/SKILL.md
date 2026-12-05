@@ -1,0 +1,140 @@
+---
+name: ai-vuln-scanner
+description: Scan Python code the user owns or is authorised to test for likely vulnerabilities (SQL injection, XSS, command injection, path traversal, SSRF, hardcoded secrets, insecure deserialization) with line numbers, severity, explanation, and a suggested fix. Use when the user asks to scan, audit, or review code for security issues, check a file or repo before shipping, or produce SARIF for GitHub code scanning. Runs locally, no API key.
+---
+
+# AI Vuln Scanner
+
+Heuristic / static-rule Python code vulnerability scanner with local
+triage by default and optional LLM triage.
+Repository: https://github.com/VulnDreamer/ai-vuln-scanner
+
+Findings are *likely* vulnerabilities, not proof. Verify each one in
+context before reporting it as a real issue or filing anything.
+
+## When to use
+
+- The user asks to scan, audit, or security-review Python code, a
+  file, or a directory they own or are authorised to test.
+- The user wants a pre-ship check, a CI gate, or SARIF output for
+  GitHub code scanning.
+- The user pastes code and asks whether it is vulnerable to SQL
+  injection, XSS, command injection, path traversal, SSRF,
+  hardcoded secrets, or insecure deserialization.
+
+Do not scan code the user does not own or has no permission to test,
+and do not use findings against third-party systems.
+
+## How to run
+
+Python 3.10+, standard library only, no API key, no network by default.
+
+```bash
+git clone https://github.com/VulnDreamer/ai-vuln-scanner.git
+cd ai-vuln-scanner
+
+# Scan a file or directory (text report)
+python scanner.py path/to/code.py
+python scanner.py path/to/project/
+
+# JSON output (best for agents parsing the result)
+python scanner.py path/to/project/ --json
+
+# SARIF 2.1.0 for GitHub code scanning
+python scanner.py path/to/project/ --format sarif --output results.sarif
+
+# Only High severity and above
+python scanner.py path/to/project/ --min-severity High
+
+# Write the report to a file
+python scanner.py path/to/project/ --json --output report.json
+```
+
+Exit code: `0` when no findings are reported, `1` when findings are
+reported — so scripts and CI can branch on the result.
+
+Ignore files: `--ignore-file FILE`, or auto-loaded
+`.ai-vuln-scanner-ignore` in the working or scanned directory
+(format `file:line:type`, `*` wildcards; see
+`.ai-vuln-scanner-ignore.example`). `--no-ignore-file` disables it.
+Ignored findings are counted as `summary.ignored_count` in JSON.
+
+Optional LLM triage: pass `--llm` with
+`AI_VULN_SCANNER_LLM_API_KEY` (or `OPENAI_API_KEY`) set in the
+environment. Without a key it falls back silently to local triage.
+`--no-llm` shows raw heuristic findings. Never put a key in a
+command, file, or report — environment variables only.
+
+## What it detects
+
+| Type | CWE | Severity |
+| --- | --- | --- |
+| SQL Injection | CWE-89 | High |
+| Cross-Site Scripting (XSS) | CWE-79 | Medium |
+| Command Injection | CWE-78 | High |
+| Path Traversal | CWE-22 | High |
+| Server-Side Request Forgery (SSRF) | CWE-918 | High |
+| Hardcoded Secret | CWE-798 | Medium/High |
+| Insecure Deserialization | CWE-502 | High |
+
+Function parameters are treated as user-controlled input —
+intentionally conservative. Local triage drops a finding only when
+an explicit guard is visible in the same function, and records a
+`triage_note` when it changes a finding. Safe patterns (parameterised
+queries, `html.escape()`, `subprocess.run([...], shell=False)`,
+`os.path.basename()`, secrets from `os.environ`, `json.loads()`,
+`yaml.safe_load()`) are not flagged.
+
+SARIF output uses rules `AI-VULN-001`–`AI-VULN-007` for the seven
+types above, mapping High → error, Medium → warning, Low → note.
+
+## Interpreting findings
+
+For each finding, report: file and line, type and CWE, severity, why
+it is flagged, and the suggested fix. Then verify in context:
+
+- Is the flagged input actually user-controlled in this code?
+- Is there a guard, allow-list, or parameterisation the scanner
+  could not see?
+- For hardcoded secrets, the secret literal is redacted in reports —
+  keep it redacted. Advise rotating the secret and moving it to an
+  environment variable; never quote the real value back.
+
+Group findings by severity, lead with High, and say plainly when a
+scan finds nothing — that means no *known patterns* were found, not
+that the code is proven secure.
+
+## Safety boundaries
+
+- Only scan code the user owns or is explicitly authorised to test.
+- Findings are heuristic. Do not file CVEs, issues, or disclosure
+  reports from raw scanner output without manually verifying the
+  vulnerability, version, and impact first.
+- Do not exploit a finding against a live system, and do not help
+  turn a finding into an attack on someone else's system. Fixing
+  and verifying in the user's own code is the job.
+- Redact secrets everywhere: reports, chat, commits, and issues.
+- Default mode makes no network calls. The optional LLM triage is
+  the only network call, and only with `--llm` plus a key set.
+
+## Examples (verified)
+
+```bash
+python scanner.py examples/vulnerable_example.py
+# 10 findings (High 9, Medium 1), exit 1
+
+python scanner.py examples/clean_example.py
+# 0 findings, exit 0
+
+python scanner.py examples/vulnerable_example.py --min-severity High
+# 9 findings
+
+python scanner.py examples/vulnerable_example.py --format sarif
+# SARIF 2.1.0, 10 results, 7 rules
+```
+
+## Tests
+
+```bash
+python -m unittest discover -s tests -v   # 27 tests
+```

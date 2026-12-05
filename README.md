@@ -209,6 +209,8 @@ python -m unittest discover -s tests -v
 
 ```
 scanner.py                    # CLI entry point
+skills/ai-vuln-scanner/
+  SKILL.md                    # Agent Skill for AI assistants
 .github/workflows/ci.yml      # tests + scan + SARIF upload on push/PR
 .ai-vuln-scanner-ignore.example  # ignore-file template (copy to .ai-vuln-scanner-ignore)
 src/ai_vuln_scanner/
@@ -237,15 +239,27 @@ tests/
   (was 4 in v1), 0 on the clean example.
 - **v1 (0.1.0)** — SQL Injection, XSS, Command Injection only.
 
+## Use as an AI skill
+
+AI assistants (Muse, Codex, and other Agent Skills–compatible
+tools) can use this scanner directly via
+[`skills/ai-vuln-scanner/SKILL.md`](skills/ai-vuln-scanner/SKILL.md).
+Copy or symlink that folder into your agent's skills directory, or
+point the agent at this repository. The skill covers when to scan,
+the exact commands, exit codes and SARIF output, how to interpret
+findings, and the safety boundaries (only scan code you own or are
+authorised to test; findings are heuristic; redact secrets).
+
 ## Roadmap
 
 - More languages and more rules (e.g. more SSRF / secret patterns)
 - Better taint tracking (inter-procedural, data-flow)
+- GitHub Action and pre-commit hook so other repos can run it in CI
 
 ## Contributors
 
 - KeyStone / Kidani (VulnDreamer) — project owner, direction and security review
-- Muse — AI assistant, built v1 scanner, rules, reports and tests
+- Muse — AI assistant, built v1 scanner, rules, reports, tests and skill
 
 ## License
 
