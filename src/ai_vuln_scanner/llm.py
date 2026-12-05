@@ -1,4 +1,4 @@
-"""LLM / local triage for v2.
+"""LLM / local triage.
 
 Triage interface (all classes share it):
 
@@ -47,7 +47,8 @@ import urllib.request
 _PATH_GUARDS = (
     '".." not in', "'..' not in", '".." in', "'..' in",
     "basename", "is_relative_to", "commonpath", "startswith",
-    "resolve()",
+    "resolve()", "in ALLOWED", "in ALLOWLIST", "in TRUSTED",
+    "in VALID", "in PERMITTED", "allowlist", "allow_list",
 )
 _SSRF_GUARDS = (
     "startswith", "netloc", "urlparse", "ALLOWED", "allowlist",

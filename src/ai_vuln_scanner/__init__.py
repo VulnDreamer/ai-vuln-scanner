@@ -1,6 +1,6 @@
-"""AI code vulnerability scanner — v3."""
+"""AI code vulnerability scanner — v4."""
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 from .filtering import (  # noqa: F401
     IgnoreRule,
@@ -14,3 +14,4 @@ from .llm import LocalTriage, NullTriage, OpenAITriage, resolve_triage  # noqa: 
 from .report import render_sarif  # noqa: F401
 from .scanner import scan_file, scan_path, scan_path_with_counts, scan_source  # noqa: F401
 from .rules import Finding  # noqa: F401
+from .taint import analyze_taint  # noqa: F401

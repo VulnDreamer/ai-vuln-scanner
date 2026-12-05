@@ -1,4 +1,4 @@
-"""Report rendering: human-readable text, JSON, and SARIF (v3)."""
+"""Report rendering: human-readable text, JSON, and SARIF."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ SARIF_RULES = [
     ("Server-Side Request Forgery (SSRF)", "AI-VULN-005", "ssrf", "CWE-918", "High"),
     ("Hardcoded Secret", "AI-VULN-006", "hardcoded-secret", "CWE-798", "Medium"),
     ("Insecure Deserialization", "AI-VULN-007", "insecure-deserialization", "CWE-502", "High"),
+    ("Code Injection", "AI-VULN-008", "code-injection", "CWE-94", "High"),
 ]
 
 _RULE_BY_TYPE = {t: (rid, name, cwe) for t, rid, name, cwe, _sev in SARIF_RULES}
@@ -32,7 +33,7 @@ def _slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
-def build_report(results, tool_name="ai-vuln-scanner", version="0.3.0", ignored_count=0):
+def build_report(results, tool_name="ai-vuln-scanner", version="0.4.0", ignored_count=0):
     """Build a report dict from scan results.
 
     ``results`` is a list of (path, findings) tuples. Findings already
@@ -92,6 +93,8 @@ def render_text(report):
         lines.append(f"    {f['title']}")
         lines.append(f"    Why: {f['explanation']}")
         lines.append(f"    Fix: {f['fix']}")
+        if f.get("taint_path"):
+            lines.append(f"    Taint: {f['taint_path']}")
         if f.get("triage_note"):
             lines.append(f"    Triage: {f['triage_note']}")
         if f.get("code"):
@@ -141,7 +144,7 @@ def render_sarif(report):
 
     Use ``json.dumps(render_sarif(report), indent=2)`` to write it.
     """
-    version = report.get("version", "0.3.0")
+    version = report.get("version", "0.4.0")
     findings = report.get("findings", [])
 
     rules = [
@@ -155,6 +158,8 @@ def render_sarif(report):
             f["type"], ("AI-VULN-000", _slug(f["type"]), "")
         )
         message = f"{f['title']}: {f['explanation']} Fix: {f['fix']}"
+        if f.get("taint_path"):
+            message += f" Taint: {f['taint_path']}."
         if f.get("triage_note"):
             message += f" Triage: {f['triage_note']}"
         results.append({
@@ -176,6 +181,7 @@ def render_sarif(report):
                 "severity": f["severity"],
                 "vuln_type": f["type"],
                 "title": f["title"],
+                **({"taint_path": f["taint_path"]} if f.get("taint_path") else {}),
             },
         })
 

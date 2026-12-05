@@ -1,4 +1,4 @@
-"""Tests for the v2 scanner (stdlib unittest only)."""
+"""Tests for the scanner (stdlib unittest only)."""
 
 import json
 import os
@@ -51,7 +51,8 @@ class TestScanner(unittest.TestCase):
     def test_scan_directory(self):
         results = scan_path(ROOT / "examples")
         total = sum(len(f) for _, f in results)
-        self.assertEqual(total, 10)
+        # 10 vulnerable + 0 clean + 4 taint example.
+        self.assertEqual(total, 14)
 
     def test_new_rules_individually(self):
         cases = {
@@ -151,13 +152,13 @@ class TestSarif(unittest.TestCase):
         run = sarif["runs"][0]
         driver = run["tool"]["driver"]
         self.assertEqual(driver["name"], "ai-vuln-scanner")
-        self.assertEqual(driver["version"], "0.3.0")
+        self.assertEqual(driver["version"], "0.4.0")
         self.assertEqual(driver["informationUri"], "https://github.com/VulnDreamer/ai-vuln-scanner")
         # One rule per known vulnerability type, stable IDs.
-        self.assertEqual(len(driver["rules"]), 7)
+        self.assertEqual(len(driver["rules"]), 8)
         self.assertEqual(
             [r["id"] for r in driver["rules"]],
-            [f"AI-VULN-00{i}" for i in range(1, 8)],
+            [f"AI-VULN-00{i}" for i in range(1, 9)],
         )
         self.assertEqual(len(run["results"]), 10)
         self.assertEqual(report["summary"]["total_findings"], 10)
@@ -184,7 +185,7 @@ class TestSarif(unittest.TestCase):
         _, sarif = self._sarif_for(ROOT / "examples" / "clean_example.py")
         self.assertEqual(sarif["runs"][0]["results"], [])
         # Rules are still declared, so the document stays valid.
-        self.assertEqual(len(sarif["runs"][0]["tool"]["driver"]["rules"]), 7)
+        self.assertEqual(len(sarif["runs"][0]["tool"]["driver"]["rules"]), 8)
 
     def test_sarif_is_json_serialisable(self):
         _, sarif = self._sarif_for(ROOT / "examples" / "vulnerable_example.py")
@@ -274,7 +275,7 @@ class TestCliSarifAndFilters(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             sarif = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(sarif["version"], "2.1.0")
-            self.assertEqual(len(sarif["runs"][0]["results"]), 10)
+            self.assertEqual(len(sarif["runs"][0]["results"]), 14)
 
     def test_cli_sarif_flag_and_min_severity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -282,7 +283,7 @@ class TestCliSarifAndFilters(unittest.TestCase):
             proc = self._run_cli("examples/", "--sarif", "--output", str(out))
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(
-                len(json.loads(out.read_text(encoding="utf-8"))["runs"][0]["results"]), 10)
+                len(json.loads(out.read_text(encoding="utf-8"))["runs"][0]["results"]), 14)
         proc = self._run_cli(
             "examples/vulnerable_example.py", "--min-severity", "High")
         self.assertEqual(proc.returncode, 1)
@@ -305,6 +306,196 @@ class TestCliSarifAndFilters(unittest.TestCase):
         proc = self._run_cli("examples/", "--min-severity", "Critical")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("unknown severity", proc.stderr)
+
+
+class TestTaint(unittest.TestCase):
+    """v4 AST taint tracking (taint.py), merged with the v3 rules."""
+
+    def _types(self, src, **kwargs):
+        return [f.vuln_type for f in scan_source(src, **kwargs)]
+
+    def test_tainted_flow_through_intermediate_variables(self):
+        src = (
+            "def f(cur):\n"
+            "    raw = input()\n"
+            "    name = raw.strip()\n"
+            "    query = 'SELECT * FROM users WHERE name = ' + name\n"
+            "    cur.execute(query)\n"
+        )
+        findings = scan_source(src, triage=NullTriage())
+        self.assertEqual([f.vuln_type for f in findings], ["SQL Injection"])
+        self.assertEqual(
+            findings[0].taint_path,
+            "input() -> raw -> name -> query -> cur.execute",
+        )
+        self.assertIn("taint: input()", findings[0].explanation)
+        self.assertEqual(findings[0].to_dict()["taint_path"],
+                         findings[0].taint_path)
+
+    def test_fstring_percent_and_format_sql(self):
+        cases = [
+            "def f(cur, name):\n    cur.execute(f\"SELECT * FROM t WHERE n='{name}'\")\n",
+            "def f(cur, name):\n    cur.execute('SELECT * FROM t WHERE n=%s' % name)\n",
+            "def f(cur, name):\n    cur.execute('SELECT * FROM t WHERE n={}'.format(name))\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                self.assertEqual(self._types(src, triage=NullTriage()),
+                                 ["SQL Injection"])
+
+    def test_helper_function_return_taint(self):
+        # Parameter flows through a helper's return value.
+        src = (
+            "def build(name):\n"
+            "    query = f\"SELECT * FROM t WHERE n='{name}'\"\n"
+            "    return query\n"
+            "def f(cur, username):\n"
+            "    cur.execute(build(username))\n"
+        )
+        findings = scan_source(src, triage=NullTriage())
+        self.assertEqual([f.vuln_type for f in findings], ["SQL Injection"])
+        self.assertIn("build()", findings[0].taint_path)
+        # Source inside the helper, no tainted argument at the call.
+        src = (
+            "def build():\n"
+            "    name = input()\n"
+            "    query = f\"SELECT * FROM t WHERE n='{name}'\"\n"
+            "    return query\n"
+            "def f(cur):\n"
+            "    cur.execute(build())\n"
+        )
+        self.assertEqual(self._types(src, triage=NullTriage()),
+                         ["SQL Injection"])
+        self.assertEqual(
+            self._types(src, triage=NullTriage(), use_ast=False), [])
+
+    def test_sources_argv_environ_request_input(self):
+        cases = {
+            "Path Traversal":
+                "import sys\ndef f():\n    p = sys.argv[1]\n    return open(p).read()\n",
+            "Server-Side Request Forgery (SSRF)":
+                "import os, requests\ndef f():\n    u = os.getenv('URL')\n    return requests.get(u)\n",
+            "Code Injection":
+                "def f(request):\n    expr = request.args.get('expr')\n    return eval(expr)\n",
+            "Command Injection":
+                "import os\ndef f():\n    os.system('ping ' + input())\n",
+        }
+        for vuln_type, src in cases.items():
+            with self.subTest(vuln_type=vuln_type):
+                self.assertEqual(self._types(src, triage=NullTriage()),
+                                 [vuln_type])
+                # The v3 rules alone miss all of these.
+                self.assertEqual(
+                    self._types(src, triage=NullTriage(), use_ast=False), [])
+
+    def test_sanitised_flows_not_flagged(self):
+        cases = [
+            # int() cast (rules alone false-positive on this)
+            "def f(cur, uid):\n    cur.execute(f'SELECT * FROM t WHERE id={int(uid)}')\n",
+            # shlex.quote (rules alone false-positive on this)
+            "import os, shlex\ndef f(host):\n    os.system('ping ' + shlex.quote(host))\n",
+            # html.escape through an intermediate variable
+            "import html\ndef f(name):\n    page = f'<h1>{html.escape(name)}</h1>'\n    return page\n",
+            # parameterised query placeholder
+            "def f(cur, name):\n    cur.execute('SELECT * FROM t WHERE n=%s', (name,))\n",
+            # basename path sanitiser
+            "import os\ndef f(name):\n    return open(os.path.join('data', os.path.basename(name))).read()\n",
+            # urllib quote for SSRF
+            "import requests\nfrom urllib.parse import quote\n"
+            "def f(q):\n    return requests.get('https://api.example.com/' + quote(q))\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                self.assertEqual(scan_source(src, triage=NullTriage()), [])
+
+    def test_constant_sink_not_flagged(self):
+        src = (
+            "import os, requests\n"
+            "def f(cur):\n"
+            "    cur.execute('SELECT * FROM t')\n"
+            "    os.system('ls -l')\n"
+            "    requests.get('https://api.example.com/data')\n"
+            "    eval('1 + 1')\n"
+        )
+        self.assertEqual(scan_source(src, triage=NullTriage()), [])
+
+    def test_reassignment_to_constant_clears_taint(self):
+        src = (
+            "def f(cur, name):\n"
+            "    query = f\"SELECT * FROM t WHERE n='{name}'\"\n"
+            "    query = 'SELECT * FROM t'\n"
+            "    cur.execute(query)\n"
+        )
+        self.assertEqual(scan_source(src, triage=NullTriage()), [])
+        self.assertEqual(len(scan_source(
+            src, triage=NullTriage(), use_ast=False)), 1)
+
+    def test_xss_through_intermediate_variable(self):
+        src = (
+            "def f(name):\n"
+            "    page = f'<h1>Hello {name}</h1>'\n"
+            "    return page\n"
+        )
+        findings = scan_source(src, triage=NullTriage())
+        self.assertEqual([f.vuln_type for f in findings],
+                         ["Cross-Site Scripting (XSS)"])
+        self.assertIn("page", findings[0].taint_path)
+
+    def test_allowlist_guard_not_flagged_by_default(self):
+        src = (
+            "ALLOWED = {'a.txt', 'b.txt'}\n"
+            "def f(name):\n"
+            "    if name not in ALLOWED:\n"
+            "        raise ValueError('bad')\n"
+            "    return open(name).read()\n"
+        )
+        self.assertEqual(scan_source(src), [])  # local triage drops it
+        # Raw mode still shows the rule finding, as in v3.
+        self.assertEqual(self._types(src, triage=NullTriage()),
+                         ["Path Traversal"])
+
+    def test_dedupe_with_rules_and_examples_unchanged(self):
+        _, findings = scan_file(ROOT / "examples" / "vulnerable_example.py")
+        self.assertEqual(len(findings), 10)
+        sql = [f for f in findings if f.vuln_type == "SQL Injection"]
+        self.assertEqual(len(sql), 1)
+        self.assertEqual(sql[0].taint_path,
+                         "param username -> query -> cursor.execute")
+        _, clean = scan_file(ROOT / "examples" / "clean_example.py")
+        self.assertEqual(clean, [])
+        _, taint = scan_file(ROOT / "examples" / "taint_example.py")
+        self.assertEqual(len(taint), 4)
+        self.assertTrue(all(f.taint_path for f in taint))
+        _, taint_no_ast = scan_file(
+            ROOT / "examples" / "taint_example.py", use_ast=False)
+        # Rules alone miss the helper/eval flows and false-positive
+        # on the int()/shlex.quote sanitised flows.
+        self.assertEqual(len(taint_no_ast), 2)
+
+    def test_syntax_error_regex_fallback(self):
+        src = "import os\ndef broken(:\n    os.system('ping ' + input())\n"
+        findings = scan_source(src, triage=NullTriage())
+        self.assertEqual([f.vuln_type for f in findings],
+                         ["Command Injection"])
+        self.assertIn("regex fallback", findings[0].taint_path)
+        # --no-ast keeps v3 behaviour: unparseable files are skipped.
+        self.assertEqual(scan_source(src, use_ast=False), [])
+        self.assertEqual(scan_source("def broken(:\n    return 1\n"), [])
+
+    def test_cli_no_ast_flag(self):
+        proc = subprocess.run(
+            [sys.executable, "scanner.py", "examples/taint_example.py",
+             "--no-ast"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("Findings: 2", proc.stdout)
+        proc = subprocess.run(
+            [sys.executable, "scanner.py", "examples/taint_example.py"],
+            cwd=ROOT, capture_output=True, text=True, timeout=60,
+        )
+        self.assertIn("Findings: 4", proc.stdout)
+        self.assertIn("Taint: input()", proc.stdout)
 
 
 if __name__ == "__main__":

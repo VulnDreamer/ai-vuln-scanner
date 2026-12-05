@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""AI Vuln Scanner — v3 CLI.
+"""AI Vuln Scanner — v4 CLI.
 
 Usage:
     python scanner.py <path> [--json] [--output FILE]
@@ -9,10 +9,15 @@ Usage:
     python scanner.py examples/ --format sarif --output results.sarif
     python scanner.py examples/ --min-severity High
     python scanner.py examples/ --ignore-file .ai-vuln-scanner-ignore
+    python scanner.py examples/ --no-ast   # v3 rules only, no taint tracking
 
 <path> can be a single .py file or a directory (scanned recursively).
-No API key is needed by default: v3 uses heuristic/static rules plus
-a local, no-network triage (see src/ai_vuln_scanner/llm.py).
+No API key is needed by default: v4 uses heuristic/static rules plus
+AST taint tracking (source-to-sink flow analysis with sanitisers,
+see src/ai_vuln_scanner/taint.py) and a local, no-network triage
+(see src/ai_vuln_scanner/llm.py). --no-ast (alias --no-taint)
+disables taint tracking and restores v3 rules-only behaviour;
+--ast / --taint is the default.
 
 LLM triage is opt-in: --llm or AI_VULN_SCANNER_LLM=1 enables the
 OpenAI-compatible triage, which reads its key only from the
@@ -51,7 +56,7 @@ from ai_vuln_scanner.scanner import scan_path_with_counts
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="AI code vulnerability scanner (v3, heuristic rules + local/LLM triage)"
+        description="AI code vulnerability scanner (v4, heuristic rules + AST taint tracking + local/LLM triage)"
     )
     parser.add_argument("path", help="Python file or directory to scan")
     parser.add_argument("--json", action="store_true", help="Output JSON instead of text")
@@ -74,6 +79,12 @@ def main(argv=None):
                         help="Enable OpenAI-compatible LLM triage (needs API key in env; falls back to local triage without one)")
     parser.add_argument("--no-llm", action="store_true",
                         help="Disable all triage, show raw heuristic findings")
+    parser.add_argument("--ast", "--taint", dest="use_ast",
+                        action="store_true", default=True,
+                        help="Enable AST taint tracking (default)")
+    parser.add_argument("--no-ast", "--no-taint", dest="use_ast",
+                        action="store_false",
+                        help="Disable AST taint tracking, v3 rules only")
     args = parser.parse_args(argv)
 
     try:
@@ -98,6 +109,7 @@ def main(argv=None):
         results, ignored_count = scan_path_with_counts(
             args.path, triage=triage,
             min_severity=min_severity, ignore_rules=ignore_rules,
+            use_ast=args.use_ast,
         )
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -1,10 +1,11 @@
-"""Heuristic detectors for v1.
+"""Heuristic detectors (v1-v3 rules).
 
-v1 uses fast, explainable static rules (AST + simple taint tracking).
+Fast, explainable static rules (AST + simple name-based taint
+tracking; see taint.py for the v4 flow-sensitive analysis).
 No network, no API key, no model is required.
 
 Design note: function parameters are treated as user-controlled input
-in v1. That is intentionally conservative for a learning / demo scanner
+here. That is intentionally conservative for a learning / demo scanner
 and is documented in the README. A future LLM triage step
 (see llm.py) can reduce false positives by checking whether a
 parameter is really user-controlled in context.
@@ -27,7 +28,7 @@ ESCAPE_FUNCS = {"escape", "html_escape"}
 class Finding:
     """One scanner finding."""
 
-    def __init__(self, vuln_type, severity, line, col, title, explanation, fix, code="", triage_note=""):
+    def __init__(self, vuln_type, severity, line, col, title, explanation, fix, code="", triage_note="", taint_path=""):
         self.vuln_type = vuln_type
         self.severity = severity
         self.line = line
@@ -39,6 +40,10 @@ class Finding:
         # Set by LLM/local triage when a finding was kept but changed
         # (e.g. downgraded) or confirmed. Empty when triage did nothing.
         self.triage_note = triage_note
+        # Set by the v4 AST taint analysis (taint.py) when it can
+        # trace user input to this sink, e.g.
+        # "param username -> query -> cursor.execute".
+        self.taint_path = taint_path
 
     def to_dict(self):
         d = {
@@ -53,6 +58,8 @@ class Finding:
         }
         if self.triage_note:
             d["triage_note"] = self.triage_note
+        if self.taint_path:
+            d["taint_path"] = self.taint_path
         return d
 
 

@@ -1,12 +1,13 @@
 ---
 name: ai-vuln-scanner
-description: Scan Python code the user owns or is authorised to test for likely vulnerabilities (SQL injection, XSS, command injection, path traversal, SSRF, hardcoded secrets, insecure deserialization) with line numbers, severity, explanation, and a suggested fix. Use when the user asks to scan, audit, or review code for security issues, check a file or repo before shipping, or produce SARIF for GitHub code scanning. Runs locally, no API key.
+description: Scan Python code the user owns or is authorised to test for likely vulnerabilities (SQL injection, XSS, command injection, path traversal, SSRF, hardcoded secrets, insecure deserialization, code injection) with line numbers, severity, explanation, taint path, and a suggested fix. AST taint tracking follows user input from sources (parameters, input(), sys.argv, os.environ, request.*) through assignments and helper functions to sinks, recognising sanitisers and guards. Use when the user asks to scan, audit, or review code for security issues, check a file or repo before shipping, or produce SARIF for GitHub code scanning. Runs locally, no API key.
 ---
 
 # AI Vuln Scanner
 
-Heuristic / static-rule Python code vulnerability scanner with local
-triage by default and optional LLM triage.
+Heuristic / static-rule Python code vulnerability scanner with AST
+taint tracking (v4, on by default), local triage by default and
+optional LLM triage.
 Repository: https://github.com/VulnDreamer/ai-vuln-scanner
 
 Findings are *likely* vulnerabilities, not proof. Verify each one in
@@ -20,7 +21,8 @@ context before reporting it as a real issue or filing anything.
   GitHub code scanning.
 - The user pastes code and asks whether it is vulnerable to SQL
   injection, XSS, command injection, path traversal, SSRF,
-  hardcoded secrets, or insecure deserialization.
+  hardcoded secrets, insecure deserialization, or code injection
+  (`eval` / `exec` of user input).
 
 Do not scan code the user does not own or has no permission to test,
 and do not use findings against third-party systems.
@@ -48,6 +50,9 @@ python scanner.py path/to/project/ --min-severity High
 
 # Write the report to a file
 python scanner.py path/to/project/ --json --output report.json
+
+# AST taint tracking is on by default; --no-ast = v3 rules only
+python scanner.py path/to/project/ --no-ast
 ```
 
 Exit code: `0` when no findings are reported, `1` when findings are
@@ -76,16 +81,29 @@ command, file, or report — environment variables only.
 | Server-Side Request Forgery (SSRF) | CWE-918 | High |
 | Hardcoded Secret | CWE-798 | Medium/High |
 | Insecure Deserialization | CWE-502 | High |
+| Code Injection | CWE-94 | High |
 
 Function parameters are treated as user-controlled input —
-intentionally conservative. Local triage drops a finding only when
-an explicit guard is visible in the same function, and records a
-`triage_note` when it changes a finding. Safe patterns (parameterised
-queries, `html.escape()`, `subprocess.run([...], shell=False)`,
-`os.path.basename()`, secrets from `os.environ`, `json.loads()`,
-`yaml.safe_load()`) are not flagged.
+intentionally conservative. AST taint tracking (default on,
+`--no-ast` disables) also follows `input()`, `sys.argv`,
+`os.environ` / `os.getenv()` and `request.*` through assignments,
+string building and intra-file helper returns to sinks, and
+reports a `taint_path` (e.g. `param username -> query ->
+cursor.execute`) in text/JSON/SARIF output. Sanitisers
+(parameterised queries, `shlex.quote()`, `html.escape()`,
+`int()` / `float()` casts, `os.path.basename()`,
+`urllib.parse.quote()`) clear taint and suppress the matching
+rule finding; allow-list / traversal / trusted-prefix /
+containment guards clear taint on the safe branch, with local
+triage dropping the rule finding. Local triage also records a
+`triage_note` when it changes a finding. Safe patterns
+(parameterised queries, `html.escape()`,
+`subprocess.run([...], shell=False)`, `os.path.basename()`,
+secrets from `os.environ`, `json.loads()`, `yaml.safe_load()`)
+are not flagged. Unparseable files get a conservative regex
+fallback scan instead of being skipped.
 
-SARIF output uses rules `AI-VULN-001`–`AI-VULN-007` for the seven
+SARIF output uses rules `AI-VULN-001`–`AI-VULN-008` for the eight
 types above, mapping High → error, Medium → warning, Low → note.
 
 ## Interpreting findings
@@ -130,11 +148,19 @@ python scanner.py examples/vulnerable_example.py --min-severity High
 # 9 findings
 
 python scanner.py examples/vulnerable_example.py --format sarif
-# SARIF 2.1.0, 10 results, 7 rules
+# SARIF 2.1.0, 10 results, 8 rules
+
+python scanner.py examples/taint_example.py
+# 4 findings (helper-return SQL, sys.argv command, os.getenv path,
+# request eval), each with a Taint: path, exit 1
+
+python scanner.py examples/taint_example.py --no-ast
+# 2 findings, both false positives on sanitised code; the four
+# real taint flows above are missed without taint tracking
 ```
 
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v   # 27 tests
+python -m unittest discover -s tests -v   # 39 tests
 ```
