@@ -22,7 +22,8 @@ below): fast, explainable, and it needs **no API key** by default.
 A local, no-network triage step cuts false positives, an optional
 OpenAI-compatible LLM triage can be enabled (see "LLM triage"
 below), and SARIF output, a severity filter, and ignore files are
-included. v5 (0.5.0) adds three ways for other tools to run it: a
+included. v6 (0.6.0) adds an Insecure TLS Verification rule (CWE-295);
+v5 added three ways for other tools to run it: a
 **GitHub Action**, a **pre-commit hook**, and an **MCP server**
 for AI assistants — see below.
 
@@ -38,6 +39,7 @@ for AI assistants — see below.
 | Hardcoded Secret (CWE-798) | Medium/High | `API_KEY = "sk-live-..."` |
 | Insecure Deserialization (CWE-502) | High | `pickle.loads(data)` / `yaml.load(data)` |
 | Code Injection (CWE-94) | High | `eval(request.args.get("expr"))` (new in v4) |
+| Insecure TLS Verification (CWE-295) | Medium | `requests.get(url, verify=False)` (new in v6) |
 
 Notes:
 
@@ -49,7 +51,8 @@ Notes:
   `subprocess.run([...], shell=False)`, `shlex.quote()`,
   `int()` / `float()` casts, `os.path.basename()`,
   `urllib.parse.quote()`, constant URLs, secrets from
-  `os.environ`, `json.loads()`, and `yaml.safe_load()`.
+  `os.environ`, `json.loads()`, `yaml.safe_load()`, and TLS
+  verification left on (the default, or `verify="/path/to/ca.pem"`).
 
 ## AST taint tracking
 
@@ -339,7 +342,7 @@ server over stdio (JSON-RPC 2.0, standard library only — no `mcp`
 SDK to install), so MCP clients such as Claude Code or Cursor can
 call the scanner as tools: `scan_code` (scan a source string),
 `scan_path` (scan a local file/directory on the machine running
-the server), and `list_rules` (the 8 types with CWE/severity).
+the server), and `list_rules` (the 9 types with CWE/severity).
 Clone this repo, then point your client at it, e.g.:
 
 ```json
@@ -378,7 +381,7 @@ skills/ai-vuln-scanner/
 src/ai_vuln_scanner/
   cli.py                      # CLI implementation (multi-path, v5)
   scanner.py                  # parse + scan files / directories, merge + triage
-  rules.py                    # heuristic detectors (7 types)
+  rules.py                    # heuristic detectors (8 types)
   taint.py                    # v4 AST taint tracking (sources/sinks/sanitisers)
   report.py                   # text + JSON + SARIF report rendering
   filtering.py                # --min-severity and ignore-file support
@@ -395,6 +398,12 @@ tests/
 
 ## Version
 
+- **v6 (0.6.0)** — new Insecure TLS Verification rule
+  (CWE-295, `AI-VULN-009`): flags `verify=False` on
+  requests/httpx/session calls, `ssl._create_unverified_context()`,
+  and `verify_mode = ssl.CERT_NONE`. No user input needed — the
+  disabled check is the bug. Example counts unchanged
+  (vulnerable 10, clean 0, `examples/` 14); tests 70/70.
 - **v5 (0.5.0)** — integrations: a composite GitHub Action
   (`action.yml`, SARIF by default, `fail-on-findings` gate,
   `sarif-file` / `findings-count` outputs), a pre-commit hook

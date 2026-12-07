@@ -1,13 +1,14 @@
 ---
 name: ai-vuln-scanner
-description: Scan Python code the user owns or is authorised to test for likely vulnerabilities (SQL injection, XSS, command injection, path traversal, SSRF, hardcoded secrets, insecure deserialization, code injection) with line numbers, severity, explanation, taint path, and a suggested fix. AST taint tracking follows user input from sources (parameters, input(), sys.argv, os.environ, request.*) through assignments and helper functions to sinks, recognising sanitisers and guards. Use when the user asks to scan, audit, or review code for security issues, check a file or repo before shipping, or produce SARIF for GitHub code scanning. Runs locally, no API key.
+description: Scan Python code the user owns or is authorised to test for likely vulnerabilities (SQL injection, XSS, command injection, path traversal, SSRF, hardcoded secrets, insecure deserialization, code injection, insecure TLS verification) with line numbers, severity, explanation, taint path, and a suggested fix. AST taint tracking follows user input from sources (parameters, input(), sys.argv, os.environ, request.*) through assignments and helper functions to sinks, recognising sanitisers and guards. Use when the user asks to scan, audit, or review code for security issues, check a file or repo before shipping, or produce SARIF for GitHub code scanning. Runs locally, no API key.
 ---
 
 # AI Vuln Scanner
 
 Heuristic / static-rule Python code vulnerability scanner with AST
 taint tracking (on by default), local triage by default and
-optional LLM triage. v5 (0.5.0) also ships a GitHub Action, a
+optional LLM triage. v6 (0.6.0) adds an Insecure TLS
+Verification rule (CWE-295); v5 also ships a GitHub Action, a
 pre-commit hook, and an MCP server (see "Other ways to run it").
 Repository: https://github.com/VulnDreamer/ai-vuln-scanner
 
@@ -22,8 +23,9 @@ context before reporting it as a real issue or filing anything.
   GitHub code scanning.
 - The user pastes code and asks whether it is vulnerable to SQL
   injection, XSS, command injection, path traversal, SSRF,
-  hardcoded secrets, insecure deserialization, or code injection
-  (`eval` / `exec` of user input).
+  hardcoded secrets, insecure deserialization, code injection
+  (`eval` / `exec` of user input), or disabled TLS verification
+  (`verify=False`).
 
 Do not scan code the user does not own or has no permission to test,
 and do not use findings against third-party systems.
@@ -85,6 +87,7 @@ command, file, or report — environment variables only.
 | Hardcoded Secret | CWE-798 | Medium/High |
 | Insecure Deserialization | CWE-502 | High |
 | Code Injection | CWE-94 | High |
+| Insecure TLS Verification | CWE-295 | Medium |
 
 Function parameters are treated as user-controlled input —
 intentionally conservative. AST taint tracking (default on,
@@ -106,7 +109,7 @@ secrets from `os.environ`, `json.loads()`, `yaml.safe_load()`)
 are not flagged. Unparseable files get a conservative regex
 fallback scan instead of being skipped.
 
-SARIF output uses rules `AI-VULN-001`–`AI-VULN-008` for the eight
+SARIF output uses rules `AI-VULN-001`–`AI-VULN-009` for the nine
 types above, mapping High → error, Medium → warning, Low → note.
 
 ## Interpreting findings
@@ -168,7 +171,7 @@ python scanner.py examples/taint_example.py --no-ast
   over stdio (JSON-RPC 2.0, stdlib only). If your client supports
   MCP, prefer its tools over shelling out: `scan_code` (source
   string, optional `filename` / `min_severity`), `scan_path`
-  (local file/directory), `list_rules` (8 types with CWE). Client
+  (local file/directory), `list_rules` (9 types with CWE). Client
   config: `{"mcpServers": {"ai-vuln-scanner": {"command": "python",
   "args": ["/path/to/ai-vuln-scanner/mcp_server.py"]}}}`. Results
   match the CLI `--json` report shape, secrets redacted.

@@ -668,6 +668,83 @@ def detect_insecure_deserialization(tree, tainted):
     return findings
 
 
+# --- v6 rule: Insecure TLS Verification (CWE-295) -------------------------
+# Disabling certificate verification (requests/httpx verify=False,
+# ssl._create_unverified_context(), CERT_NONE) silently removes the
+# authentication half of TLS: any machine-in-the-middle can present a
+# self-signed certificate and read or modify the traffic. Unlike the
+# taint rules this needs no user input -- the dangerous pattern is the
+# constant itself -- so it is a plain AST pattern check.
+
+_TLS_HTTP_RECEIVERS = {"requests", "httpx", "session", "client"}
+_TLS_HTTP_METHODS = {"get", "post", "put", "delete", "head", "patch", "request", "stream"}
+
+
+def _tls_finding(tree, node, what):
+    return Finding(
+        vuln_type="Insecure TLS Verification",
+        severity="Medium",
+        line=getattr(node, "lineno", 0),
+        col=getattr(node, "col_offset", 0),
+        title="Insecure TLS Verification (CWE-295)",
+        explanation=(
+            f"TLS certificate verification is disabled ({what}). The "
+            "connection is encrypted but not authenticated, so a "
+            "machine-in-the-middle can present any certificate and "
+            "read or modify the traffic."
+        ),
+        fix="Remove verify=False and let the library verify against "
+        "the system CA bundle; for a private CA pass the CA bundle "
+        "path instead, e.g. requests.get(url, verify=\"/path/to/ca.pem\"). "
+        "For ssl contexts use ssl.create_default_context() and keep "
+        "verify_mode = ssl.CERT_REQUIRED.",
+        code=_source_segment(tree, node),
+    )
+
+
+def detect_insecure_tls(tree):
+    findings = []
+    for node in ast.walk(tree):
+        # ctx.verify_mode = ssl.CERT_NONE
+        if isinstance(node, ast.Assign):
+            seg = _source_segment(tree, node.value)
+            if seg.strip().endswith("CERT_NONE") and any(
+                isinstance(t, ast.Attribute) and t.attr == "verify_mode"
+                for t in node.targets
+            ):
+                findings.append(_tls_finding(tree, node, "verify_mode = CERT_NONE"))
+            continue
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node)
+        func = node.func
+        # ssl._create_unverified_context()
+        if name == "_create_unverified_context":
+            findings.append(
+                _tls_finding(tree, node, "ssl._create_unverified_context()")
+            )
+            continue
+        # requests.get(url, verify=False) and friends. Require an
+        # HTTP-looking call so unrelated verify=False kwargs (e.g. a
+        # checksum helper) are not flagged.
+        verify_false = any(
+            isinstance(kw, ast.keyword)
+            and kw.arg == "verify"
+            and isinstance(kw.value, ast.Constant)
+            and kw.value.value is False
+            for kw in node.keywords
+        )
+        if not verify_false or name not in _TLS_HTTP_METHODS:
+            continue
+        receiver = ""
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            receiver = func.value.id
+        seg = _source_segment(tree, node)
+        if receiver in _TLS_HTTP_RECEIVERS or "requests." in seg or "httpx." in seg:
+            findings.append(_tls_finding(tree, node, "verify=False"))
+    return findings
+
+
 def run_all_rules(tree):
     """Run all v2 detectors and return deduplicated findings."""
     # Attach source for _source_segment helpers.
@@ -682,6 +759,7 @@ def run_all_rules(tree):
     findings.extend(detect_ssrf(tree, tainted, sanitized))
     findings.extend(detect_hardcoded_secret(tree))
     findings.extend(detect_insecure_deserialization(tree, tainted))
+    findings.extend(detect_insecure_tls(tree))
 
     seen = set()
     unique = []

@@ -67,7 +67,7 @@ class TestPreCommitHook(unittest.TestCase):
         # so pyproject.toml must define the entry-point script.
         pyproject = read("pyproject.toml")
         self.assertIn('name = "ai-vuln-scanner"', pyproject)
-        self.assertIn('version = "0.5.0"', pyproject)
+        self.assertIn('version = "0.6.0"', pyproject)
         self.assertIn('ai-vuln-scanner = "ai_vuln_scanner.cli:main"', pyproject)
         self.assertIn("dependencies = []", pyproject)
 

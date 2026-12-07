@@ -79,6 +79,38 @@ class TestScanner(unittest.TestCase):
         src = "import yaml\ndef f(d):\n    return yaml.safe_load(d)\n"
         self.assertEqual(scan_source(src, triage=NullTriage()), [])
 
+    def test_insecure_tls_verify_false_flagged(self):
+        cases = [
+            'import requests\ndef f():\n    return requests.get("https://example.com", verify=False)\n',
+            'import httpx\ndef f():\n    return httpx.post("https://example.com", verify=False)\n',
+            'def f(session):\n    return session.get("https://example.com", verify=False)\n',
+            "import ssl\nctx = ssl._create_unverified_context()\n",
+            "import ssl\nctx = ssl.create_default_context()\nctx.verify_mode = ssl.CERT_NONE\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                findings = scan_source(src, triage=NullTriage())
+                tls = [f for f in findings if f.vuln_type == "Insecure TLS Verification"]
+                self.assertEqual(len(tls), 1)
+                self.assertEqual(tls[0].severity, "Medium")
+                self.assertIn("CWE-295", tls[0].title)
+
+    def test_secure_tls_not_flagged(self):
+        cases = [
+            'import requests\ndef f():\n    return requests.get("https://example.com")\n',
+            'import requests\ndef f():\n    return requests.get("https://example.com", verify=True)\n',
+            'import requests\ndef f():\n    return requests.get("https://example.com", verify="/etc/ssl/ca.pem")\n',
+            "import ssl\nctx = ssl.create_default_context()\n",
+            # verify=False on a non-HTTP helper is not a TLS issue.
+            "def f(checker):\n    return checker.get(\"item\", verify=False)\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                findings = scan_source(src, triage=NullTriage())
+                self.assertNotIn(
+                    "Insecure TLS Verification", {f.vuln_type for f in findings}
+                )
+
 
 class TestTriage(unittest.TestCase):
     GUARDED_PATH = (
@@ -152,13 +184,13 @@ class TestSarif(unittest.TestCase):
         run = sarif["runs"][0]
         driver = run["tool"]["driver"]
         self.assertEqual(driver["name"], "ai-vuln-scanner")
-        self.assertEqual(driver["version"], "0.5.0")
+        self.assertEqual(driver["version"], "0.6.0")
         self.assertEqual(driver["informationUri"], "https://github.com/VulnDreamer/ai-vuln-scanner")
         # One rule per known vulnerability type, stable IDs.
-        self.assertEqual(len(driver["rules"]), 8)
+        self.assertEqual(len(driver["rules"]), 9)
         self.assertEqual(
             [r["id"] for r in driver["rules"]],
-            [f"AI-VULN-00{i}" for i in range(1, 9)],
+            [f"AI-VULN-00{i}" for i in range(1, 10)],
         )
         self.assertEqual(len(run["results"]), 10)
         self.assertEqual(report["summary"]["total_findings"], 10)
@@ -185,7 +217,7 @@ class TestSarif(unittest.TestCase):
         _, sarif = self._sarif_for(ROOT / "examples" / "clean_example.py")
         self.assertEqual(sarif["runs"][0]["results"], [])
         # Rules are still declared, so the document stays valid.
-        self.assertEqual(len(sarif["runs"][0]["tool"]["driver"]["rules"]), 8)
+        self.assertEqual(len(sarif["runs"][0]["tool"]["driver"]["rules"]), 9)
 
     def test_sarif_is_json_serialisable(self):
         _, sarif = self._sarif_for(ROOT / "examples" / "vulnerable_example.py")

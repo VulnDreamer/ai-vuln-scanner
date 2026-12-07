@@ -53,7 +53,7 @@ class TestMcpProtocol(unittest.TestCase):
         self.assertEqual(result["protocolVersion"], "2025-03-26")
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["serverInfo"]["name"], "ai-vuln-scanner")
-        self.assertEqual(result["serverInfo"]["version"], "0.5.0")
+        self.assertEqual(result["serverInfo"]["version"], "0.6.0")
 
     def test_initialize_defaults_protocol_version(self):
         response = mcp_server.handle_request(
@@ -153,15 +153,16 @@ class TestMcpTools(unittest.TestCase):
         result = call_tool("scan_path", {"path": str(ROOT / "no-such-file.py")})
         self.assertTrue(result["isError"])
 
-    def test_list_rules_eight_types_with_cwe(self):
+    def test_list_rules_nine_types_with_cwe(self):
         payload = tool_payload(call_tool("list_rules"))
         rules = payload["rules"]
-        self.assertEqual(len(rules), 8)
+        self.assertEqual(len(rules), 9)
         self.assertEqual([r["id"] for r in rules],
-                         [f"AI-VULN-00{i}" for i in range(1, 9)])
+                         [f"AI-VULN-00{i}" for i in range(1, 10)])
         by_type = {r["type"]: r for r in rules}
         self.assertEqual(by_type["SQL Injection"]["cwe"], "CWE-89")
         self.assertEqual(by_type["Code Injection"]["cwe"], "CWE-94")
+        self.assertEqual(by_type["Insecure TLS Verification"]["cwe"], "CWE-295")
         for rule in rules:
             self.assertTrue(rule["cwe"].startswith("CWE-"))
             self.assertIn(rule["severity"], {"High", "Medium", "Low"})

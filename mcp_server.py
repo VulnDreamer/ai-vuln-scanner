@@ -7,7 +7,7 @@ Protocol hosts) call the scanner as tools:
     scan_code   scan a Python source string
     scan_path   scan a local file or directory (local use: the
                 path is read on the machine running this server)
-    list_rules  the 8 vulnerability types, with CWE and severity
+    list_rules  the 9 vulnerability types, with CWE and severity
 
 No third-party ``mcp`` SDK: this speaks newline-delimited JSON-RPC
 2.0 over stdin/stdout directly, standard library only, no network.
@@ -122,7 +122,7 @@ TOOLS = [
     {
         "name": "list_rules",
         "description": (
-            "List the 8 vulnerability types the scanner detects, "
+            "List the 9 vulnerability types the scanner detects, "
             "with rule id, CWE and typical severity."
         ),
         "inputSchema": {"type": "object", "properties": {}},
