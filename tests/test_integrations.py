@@ -67,7 +67,7 @@ class TestPreCommitHook(unittest.TestCase):
         # so pyproject.toml must define the entry-point script.
         pyproject = read("pyproject.toml")
         self.assertIn('name = "ai-vuln-scanner"', pyproject)
-        self.assertIn('version = "0.6.0"', pyproject)
+        self.assertIn('version = "0.7.0"', pyproject)
         self.assertIn('ai-vuln-scanner = "ai_vuln_scanner.cli:main"', pyproject)
         self.assertIn("dependencies = []", pyproject)
 
@@ -103,8 +103,8 @@ class TestMultiFileCli(unittest.TestCase):
     def test_directory_plus_file_inside_it_dedupes(self):
         proc = self._run_cli("examples/", "examples/clean_example.py")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("Files scanned: 3", proc.stdout)
-        self.assertIn("Findings: 14", proc.stdout)
+        self.assertIn("Files scanned: 5", proc.stdout)
+        self.assertIn("Findings: 17", proc.stdout)
 
     def test_missing_path_among_many_is_error(self):
         proc = self._run_cli("examples/clean_example.py", "no-such-file.py")

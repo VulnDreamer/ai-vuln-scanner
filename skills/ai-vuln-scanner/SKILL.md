@@ -7,8 +7,9 @@ description: Scan Python code the user owns or is authorised to test for likely 
 
 Heuristic / static-rule Python code vulnerability scanner with AST
 taint tracking (on by default), local triage by default and
-optional LLM triage. v6 (0.6.0) adds an Insecure TLS
-Verification rule (CWE-295); v5 also ships a GitHub Action, a
+optional LLM triage. v7 (0.7.0) adds cross-file taint tracking
+(scanning a directory follows imports between files); v6 added an
+Insecure TLS Verification rule (CWE-295); v5 also ships a GitHub Action, a
 pre-commit hook, and an MCP server (see "Other ways to run it").
 Repository: https://github.com/VulnDreamer/ai-vuln-scanner
 
@@ -93,9 +94,15 @@ Function parameters are treated as user-controlled input —
 intentionally conservative. AST taint tracking (default on,
 `--no-ast` disables) also follows `input()`, `sys.argv`,
 `os.environ` / `os.getenv()` and `request.*` through assignments,
-string building and intra-file helper returns to sinks, and
+string building and helper returns to sinks, and
 reports a `taint_path` (e.g. `param username -> query ->
-cursor.execute`) in text/JSON/SARIF output. Sanitisers
+cursor.execute`) in text/JSON/SARIF output. Scanning a directory
+also follows imports across files (v7): input entering in
+`app.py` and reaching a sink in `db.py` is reported at the sink
+with a path naming both files, multi-hop chains included, and
+sanitising helpers clear taint for callers in other files.
+Dynamic dispatch, cross-file class instantiation and third-party
+libraries are not followed. Sanitisers
 (parameterised queries, `shlex.quote()`, `html.escape()`,
 `int()` / `float()` casts, `os.path.basename()`,
 `urllib.parse.quote()`) clear taint and suppress the matching
@@ -163,6 +170,9 @@ python scanner.py examples/taint_example.py
 python scanner.py examples/taint_example.py --no-ast
 # 2 findings, both false positives on sanitised code; the four
 # real taint flows above are missed without taint tracking
+
+python scanner.py examples/cross_file/
+# 3 findings with taint paths crossing app.py and db.py
 ```
 
 ## Other ways to run it (v5)

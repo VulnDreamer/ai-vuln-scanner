@@ -10,6 +10,7 @@ cd ai-vuln-scanner
 python scanner.py examples/vulnerable_example.py   # 10 findings, 9 High
 python scanner.py examples/clean_example.py        # 0 findings
 python scanner.py examples/taint_example.py        # 4 findings (taint-only flows)
+python scanner.py examples/cross_file/             # 3 findings (cross-file flows)
 ```
 
 A small Python CLI code vulnerability scanner. Give it a Python file or
@@ -22,7 +23,10 @@ below): fast, explainable, and it needs **no API key** by default.
 A local, no-network triage step cuts false positives, an optional
 OpenAI-compatible LLM triage can be enabled (see "LLM triage"
 below), and SARIF output, a severity filter, and ignore files are
-included. v6 (0.6.0) adds an Insecure TLS Verification rule (CWE-295);
+included. v7 (0.7.0) adds **cross-file taint tracking**: scanning a
+directory follows imports between files, so input entering in
+`app.py` and reaching a sink in `db.py` is reported whole.
+v6 added an Insecure TLS Verification rule (CWE-295);
 v5 added three ways for other tools to run it: a
 **GitHub Action**, a **pre-commit hook**, and an **MCP server**
 for AI assistants — see below.
@@ -98,9 +102,27 @@ findings by default (helper-return SQL, `sys.argv` command,
 both false positives on sanitised `int()` / `shlex.quote()` code,
 while the four real flows are missed.
 
-Limitations: intra-file only (no cross-module summaries),
-may-analysis at branches and loops, and unknown function calls
-propagate taint from their arguments.
+**Cross-file tracking (v7).** When you scan a directory, imports
+between files in the tree are followed via function summaries:
+which parameters flow to which sinks, and how return values
+depend on parameters and sources. A tainted argument passed to
+an imported function is reported at the sink, in the callee's
+file, with a path crossing both files, e.g.
+`request.args.get() -> name -> app.py: db.find_user() -> query ->
+db.py: cursor.execute`; chains through intermediate modules work
+too. Return summaries apply across files in both directions: a
+helper that reads `input()` internally taints its callers, and a
+sanitising helper (`return int(value)`) clears taint for them.
+`examples/cross_file/` demonstrates all three (3 findings).
+Scanning a single file keeps the intra-file behaviour.
+
+Limitations: dynamic dispatch (`getattr`, registries), classes
+instantiated across files, third-party library summaries and
+files outside the scanned tree are not followed; may-analysis at
+branches and loops; unknown function calls propagate taint from
+their arguments. A callee sink is still reported from its own
+parameter source even if every caller sanitises — cross-file
+analysis upgrades the path, it does not suppress the finding.
 
 ## LLM triage
 
@@ -124,8 +146,8 @@ python scanner.py examples/ --llm
 
 With `--llm` and no key set, the scanner falls back silently to
 local triage and never fails the scan. `--no-llm` disables all
-triage and shows raw heuristic findings (16 findings on `examples/`,
-vs 14 with the default local triage, because the two guarded safe
+triage and shows raw heuristic findings (19 findings on `examples/`,
+vs 17 with the default local triage, because the two guarded safe
 cases in `clean_example.py` are then flagged).
 
 Keys are read only from environment variables. Never commit a key;
@@ -208,7 +230,7 @@ python scanner.py examples/ --format sarif --output results.sarif
 
 This writes a SARIF 2.1.0 document (`$schema`
 https://json.schemastore.org/sarif-2.1.0.json): one rule per
-vulnerability type (`AI-VULN-001` … `AI-VULN-008`, with the CWE in
+vulnerability type (`AI-VULN-001` … `AI-VULN-009`, with the CWE in
 `properties.cwe`), and one result per finding with `ruleId`,
 `level` (`High` → `error`, `Medium` → `warning`, `Low` → `note`),
 a message (explanation + fix), and a location
@@ -381,8 +403,8 @@ skills/ai-vuln-scanner/
 src/ai_vuln_scanner/
   cli.py                      # CLI implementation (multi-path, v5)
   scanner.py                  # parse + scan files / directories, merge + triage
-  rules.py                    # heuristic detectors (8 types)
-  taint.py                    # v4 AST taint tracking (sources/sinks/sanitisers)
+  rules.py                    # heuristic detectors (9 types)
+  taint.py                    # AST taint tracking, cross-file in v7
   report.py                   # text + JSON + SARIF report rendering
   filtering.py                # --min-severity and ignore-file support
   llm.py                      # LocalTriage (default), NullTriage, OpenAITriage
@@ -390,6 +412,7 @@ examples/
   vulnerable_example.py       # deliberately vulnerable (10 findings)
   clean_example.py            # safe patterns, should report nothing
   taint_example.py            # flows only taint tracking catches (4 findings)
+  cross_file/                 # app.py -> db.py flows (3 findings, v7)
 tests/
   test_scanner.py             # unittest, stdlib only
   test_mcp.py                 # MCP protocol + tools (v5)
@@ -398,6 +421,13 @@ tests/
 
 ## Version
 
+- **v7 (0.7.0)** — cross-file taint tracking: scanning a
+  directory follows imports between files via function summaries
+  (parameters to sinks, parameters/sources to return values,
+  multi-hop chains), reporting flows whole with taint paths that
+  name both files; sanitising helpers clear taint across files.
+  New `examples/cross_file/` (3 findings); `examples/` totals 17
+  (19 with `--no-llm`); tests 75/75.
 - **v6 (0.6.0)** — new Insecure TLS Verification rule
   (CWE-295, `AI-VULN-009`): flags `verify=False` on
   requests/httpx/session calls, `ssl._create_unverified_context()`,
@@ -445,7 +475,8 @@ authorised to test; findings are heuristic; redact secrets).
 ## Roadmap
 
 - More languages and more rules (e.g. more SSRF / secret patterns)
-- Cross-module taint tracking (summaries across files)
+- ~~Cross-module taint tracking (summaries across files)~~ —
+  done in v7
 - ~~GitHub Action and pre-commit hook so other repos can run it in
   CI~~ — done in v5, together with the MCP server
 - Publish releases (tagged versions for the Action / pre-commit

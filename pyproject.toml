@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ai-vuln-scanner"
-version = "0.6.0"
+version = "0.7.0"
 description = "Python code vulnerability scanner: heuristic rules + AST taint tracking, SARIF output, GitHub Action, pre-commit hook and MCP server. Stdlib only, no API key."
 readme = "README.md"
 requires-python = ">=3.10"

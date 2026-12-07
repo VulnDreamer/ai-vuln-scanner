@@ -29,7 +29,7 @@ from pathlib import Path
 from .filtering import apply_filters
 from .llm import LocalTriage
 from .rules import run_all_rules
-from .taint import analyze_taint, regex_fallback_findings
+from .taint import analyze_project, analyze_taint, regex_fallback_findings
 
 
 def _apply_triage(findings, triage, source):
@@ -59,14 +59,21 @@ def _merge_findings(rule_findings, taint_findings, cleared):
         existing = by_key.get(key)
         if existing is None:
             by_key[key] = finding
-        elif finding.taint_path and not existing.taint_path:
-            # Confirm/upgrade the rule finding with the taint path.
+        elif finding.taint_path and (
+                not existing.taint_path
+                or len(finding.taint_path) > len(existing.taint_path)):
+            # Confirm/upgrade with the most complete taint path
+            # (a cross-file path beats the callee-only param path).
+            if existing.taint_path:
+                existing.explanation = existing.explanation.replace(
+                    f" (taint: {existing.taint_path})", "")
             existing.taint_path = finding.taint_path
             existing.explanation += f" (taint: {finding.taint_path})"
     return sorted(by_key.values(), key=lambda f: (f.line, f.vuln_type))
 
 
-def scan_source(source, filename="<string>", triage=None, use_ast=True):
+def scan_source(source, filename="<string>", triage=None, use_ast=True,
+                taint_result=None):
     """Scan one Python source string. Returns a list of Finding objects.
 
     ``triage`` defaults to LocalTriage (no network, no key). Pass
@@ -88,7 +95,10 @@ def scan_source(source, filename="<string>", triage=None, use_ast=True):
     tree._source = source
     findings = run_all_rules(tree)
     if use_ast:
-        taint_findings, cleared = analyze_taint(tree, source)
+        if taint_result is not None:
+            taint_findings, cleared = taint_result
+        else:
+            taint_findings, cleared = analyze_taint(tree, source)
         findings = _merge_findings(findings, taint_findings, cleared)
     return _apply_triage(findings, triage, source)
 
@@ -134,15 +144,36 @@ def scan_path_with_counts(target, triage=None, min_severity=None,
         files = sorted(target.rglob("*.py"))
     else:
         raise FileNotFoundError(f"not found: {target}")
+    files = [
+        f for f in files
+        if ".venv" not in f.parts and "venv" not in f.parts
+        and "__pycache__" not in f.parts
+    ]
+
+    sources = {}
+    for f in files:
+        try:
+            sources[str(f)] = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+
+    # v7: scanning a directory runs cross-file taint analysis --
+    # imports between files in the tree are followed via function
+    # summaries, so flows crossing files are reported whole.
+    project = None
+    if use_ast and target.is_dir() and len(sources) > 1:
+        project = analyze_project(sources, target)
 
     results = []
     for f in files:
-        if ".venv" in f.parts or "venv" in f.parts or "__pycache__" in f.parts:
+        source = sources.get(str(f))
+        if source is None:
             continue
-        try:
-            results.append(scan_file(f, triage=triage, use_ast=use_ast))
-        except UnicodeDecodeError:
-            continue
+        taint_result = project.get(str(f)) if project else None
+        results.append((str(f), scan_source(
+            source, filename=str(f), triage=triage, use_ast=use_ast,
+            taint_result=taint_result,
+        )))
     return apply_filters(
         results, min_severity=min_severity, ignore_rules=ignore_rules
     )

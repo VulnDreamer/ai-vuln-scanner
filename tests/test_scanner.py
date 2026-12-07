@@ -51,8 +51,8 @@ class TestScanner(unittest.TestCase):
     def test_scan_directory(self):
         results = scan_path(ROOT / "examples")
         total = sum(len(f) for _, f in results)
-        # 10 vulnerable + 0 clean + 4 taint example.
-        self.assertEqual(total, 14)
+        # 10 vulnerable + 0 clean + 4 taint + 3 cross-file.
+        self.assertEqual(total, 17)
 
     def test_new_rules_individually(self):
         cases = {
@@ -184,7 +184,7 @@ class TestSarif(unittest.TestCase):
         run = sarif["runs"][0]
         driver = run["tool"]["driver"]
         self.assertEqual(driver["name"], "ai-vuln-scanner")
-        self.assertEqual(driver["version"], "0.6.0")
+        self.assertEqual(driver["version"], "0.7.0")
         self.assertEqual(driver["informationUri"], "https://github.com/VulnDreamer/ai-vuln-scanner")
         # One rule per known vulnerability type, stable IDs.
         self.assertEqual(len(driver["rules"]), 9)
@@ -307,7 +307,7 @@ class TestCliSarifAndFilters(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             sarif = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(sarif["version"], "2.1.0")
-            self.assertEqual(len(sarif["runs"][0]["results"]), 14)
+            self.assertEqual(len(sarif["runs"][0]["results"]), 17)
 
     def test_cli_sarif_flag_and_min_severity(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -315,7 +315,7 @@ class TestCliSarifAndFilters(unittest.TestCase):
             proc = self._run_cli("examples/", "--sarif", "--output", str(out))
             self.assertEqual(proc.returncode, 1)
             self.assertEqual(
-                len(json.loads(out.read_text(encoding="utf-8"))["runs"][0]["results"]), 14)
+                len(json.loads(out.read_text(encoding="utf-8"))["runs"][0]["results"]), 17)
         proc = self._run_cli(
             "examples/vulnerable_example.py", "--min-severity", "High")
         self.assertEqual(proc.returncode, 1)
@@ -528,6 +528,107 @@ class TestTaint(unittest.TestCase):
         )
         self.assertIn("Findings: 4", proc.stdout)
         self.assertIn("Taint: input()", proc.stdout)
+
+
+class TestCrossFileTaint(unittest.TestCase):
+    """v7: imports between files in a scanned directory are followed."""
+
+    def _project(self, files):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        for rel, src in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(src, encoding="utf-8")
+        return root, scan_path(root)
+
+    def test_cross_file_example(self):
+        results = scan_path(ROOT / "examples" / "cross_file")
+        findings = [f for _p, fs in results for f in fs]
+        self.assertEqual(len(findings), 3)
+        paths = [f.taint_path for f in findings]
+        # Caller input -> callee sink, path names both files.
+        self.assertTrue(any(
+            "app.py: db.find_user()" in p and "db.py: cursor.execute" in p
+            for p in paths))
+        self.assertTrue(any(
+            "app.py: db.read_note()" in p and "db.py: open" in p
+            for p in paths))
+        # Source inside the callee, sink in the caller (return summary).
+        self.assertTrue(any(
+            p.startswith("input() -> db.read_search_term()")
+            for p in paths))
+        # db.safe_id() sanitises across files: get_by_id stays clean.
+        app = [fs for p, fs in results if p.endswith("app.py")][0]
+        self.assertEqual([f.line for f in app], [27])
+
+    def test_from_import_and_relative_import(self):
+        _root, results = self._project({
+            "pkg/__init__.py": "",
+            "pkg/db.py": (
+                "def find(cursor, name):\n"
+                "    cursor.execute(f\"SELECT '{name}'\")\n"
+            ),
+            "pkg/app.py": (
+                "from .db import find\n"
+                "def search(request, cursor):\n"
+                "    find(cursor, request.args.get('name'))\n"
+            ),
+        })
+        findings = [f for _p, fs in results for f in fs]
+        self.assertEqual(len(findings), 1)
+        self.assertIn("app.py:", findings[0].taint_path)
+        self.assertIn("db.py: cursor.execute", findings[0].taint_path)
+
+    def test_two_hop_chain(self):
+        _root, results = self._project({
+            "a.py": (
+                "from b import middle\n"
+                "def handler(request):\n"
+                "    middle(request.args.get('host'))\n"
+            ),
+            "b.py": (
+                "from c import run_it\n"
+                "def middle(host):\n"
+                "    run_it(host)\n"
+            ),
+            "c.py": (
+                "import os\n"
+                "def run_it(host):\n"
+                "    os.system('ping ' + host)\n"
+            ),
+        })
+        findings = [f for _p, fs in results for f in fs]
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0].vuln_type, "Command Injection")
+        self.assertIn("a.py:", findings[0].taint_path)
+        self.assertIn("c.py: os.system", findings[0].taint_path)
+
+    def test_clean_cross_file_no_false_positives(self):
+        _root, results = self._project({
+            "db.py": (
+                "import os\n"
+                "def find(cursor, name):\n"
+                "    cursor.execute('SELECT %s', (name,))\n"
+                "def safe_name(name):\n"
+                "    return os.path.basename(name)\n"
+            ),
+            "app.py": (
+                "import db\n"
+                "def search(request, cursor):\n"
+                "    db.find(cursor, request.args.get('name'))\n"
+                "def note(request):\n"
+                "    return open(db.safe_name(request.args.get('f')))\n"
+            ),
+        })
+        findings = [f for _p, fs in results for f in fs]
+        self.assertEqual(findings, [])
+
+    def test_single_file_scan_has_no_cross_file_paths(self):
+        _path, findings = scan_file(
+            ROOT / "examples" / "cross_file" / "app.py")
+        self.assertFalse(any("db.py:" in f.taint_path for f in findings))
 
 
 if __name__ == "__main__":

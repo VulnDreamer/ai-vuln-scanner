@@ -44,9 +44,15 @@ Files that do not parse fall back to a small line-based regex scan
 for obvious sink + interpolation/source combinations, instead of
 being silently skipped as in v3.
 
-Stdlib only, no network, no API key. Limitations: intra-file only
-(no cross-module summaries), may-analysis at branches/loops (taint
-from either branch survives the merge), and unknown function calls
+Stdlib only, no network, no API key. Cross-file tracking (v7,
+``analyze_project``) follows imports between files in the scanned
+directory via function summaries -- parameters flowing to sinks
+and to return values -- so a flow can be reported with a path like
+``request.args -> app.py: db.find_user() -> query -> db.py:
+cursor.execute``. Limitations: no dynamic dispatch (``getattr``,
+registries), no classes instantiated across files, no third-party
+library summaries, nothing outside the scanned tree;
+may-analysis at branches/loops, and unknown function calls
 propagate taint from their arguments.
 """
 
@@ -54,6 +60,7 @@ from __future__ import annotations
 
 import ast
 import re
+from pathlib import Path
 
 from .rules import Finding
 
@@ -283,12 +290,22 @@ def _is_html_text(text):
 
 
 class _Analyzer:
-    def __init__(self, tree, source):
+    def __init__(self, tree, source, filename="",
+                 external_functions=None, external_modules=None):
         self.tree = tree
         self.source = source
+        self.filepath = filename
+        self.filename = Path(filename).name if filename else ""
+        # Cross-file (v7): imported name -> external summary dict,
+        # and module alias -> {function name -> external summary}.
+        self.external_functions = external_functions or {}
+        self.external_modules = external_modules or {}
         self.findings = {}   # (vuln_type, line) -> Finding, this pass
         self.cleared = set()  # (vuln_type, line) sanitiser-cleared sinks
         self.summaries = {}  # function name -> summary tuple
+        self.sink_summaries = {}  # function name -> {(param, kind, line, ...)}
+        self.cross_findings = []  # (callee path, Finding) for other files
+        self._func_stack = []
         self._returns = []   # stack of return-taint lists, per scope
 
     # -- entry point ---------------------------------------------------
@@ -302,6 +319,8 @@ class _Analyzer:
         for _ in range(4):
             self.findings = {}
             self.cleared = set()
+            self.sink_summaries = {}
+            self.cross_findings = []
             before = dict(self.summaries)
             self._exec_block(self.tree.body, _Env())
             if self.summaries == before:
@@ -324,6 +343,20 @@ class _Analyzer:
         line = getattr(node, "lineno", 0)
         active = arg_taint.active_paths(kind)
         if active:
+            # Cross-file summary: record which parameter of the
+            # enclosing function flows to this sink, so callers in
+            # other files can be checked against it.
+            if self._func_stack:
+                entries = self.sink_summaries.setdefault(
+                    self._func_stack[-1], set())
+                for path in active:
+                    if path and path[0].startswith("param "):
+                        entries.add((
+                            path[0][6:], kind, line,
+                            getattr(node, "col_offset", 0),
+                            path[1:], sink_label, self._segment(node),
+                            self.filepath,
+                        ))
             path = max(active, key=len) + (sink_label,)
             taint_path = " -> ".join(_shorten_path(path))
             finding = Finding(
@@ -533,7 +566,9 @@ class _Analyzer:
                 scope.assign(arg.arg, Taint.source(f"param {arg.arg}"))
 
         self._returns.append([])
+        self._func_stack.append(node.name)
         self._exec_block(node.body, scope)
+        self._func_stack.pop()
         returns = self._returns.pop()
         return_taint = _merge_all(returns)
         self.summaries[node.name] = _summarise(param_names, return_taint)
@@ -728,6 +763,12 @@ class _Analyzer:
         self._check_sink(node, dotted, parts, name, root,
                          arg_taints, kw_taints, env)
 
+        # Cross-file callee (v7): imported function summary.
+        external = self._resolve_external(parts, name)
+        if external is not None:
+            return self._apply_external(
+                external, arg_taints, kw_taints)
+
         # Intra-file helper: apply its return summary.
         if name in self.summaries and (len(parts) == 1 or root in {"self", "cls"}):
             summary = self.summaries[name]
@@ -809,6 +850,82 @@ class _Analyzer:
             return
         if name in {"write", "print"} and arg.html:
             self._record_sink("xss", node, arg, label, env, arg_node)
+
+    # -- cross-file callees (v7) ----------------------------------------
+
+    def _resolve_external(self, parts, name):
+        """External summary for an imported call, or None."""
+        if len(parts) == 1:
+            return self.external_functions.get(name)
+        # module.func() / pkg.module.func(): longest module prefix.
+        for cut in range(len(parts) - 1, 0, -1):
+            module = self.external_modules.get(".".join(parts[:cut]))
+            if module is not None:
+                return module.get(".".join(parts[cut:]))
+        return None
+
+    def _apply_external(self, external, arg_taints, kw_taints):
+        """Check a cross-file call against the callee's summaries.
+
+        Parameters flowing to a sink inside the callee produce a
+        finding located in the callee's file with a taint path that
+        crosses both files; the return value follows the callee's
+        return summary (so a sanitising helper clears taint and a
+        source-reading helper introduces it).
+        """
+        params = external["params"]
+        label = f"{external['module']}.{external['func']}" \
+            if external["module"] else external["func"]
+        callee_file = Path(external["path"]).name  # default; per-sink below
+        for param, kind, line, col, rest, sink_label, code, target in \
+                sorted(external["sinks"]):
+            if param in kw_taints:
+                actual = kw_taints[param]
+            elif param in params:
+                index = params.index(param)
+                actual = arg_taints[index] if index < len(arg_taints) \
+                    else _CLEAN
+            else:
+                continue
+            active = actual.active_paths(kind)
+            if not active:
+                continue
+            # Two-hop chains: if the tainted argument is a parameter
+            # of the enclosing function, that function inherits a
+            # param->sink summary pointing at the same sink.
+            call_step = f"{self.filename}: {label}()" \
+                if self.filename else f"{label}()"
+            if self._func_stack:
+                entries = self.sink_summaries.setdefault(
+                    self._func_stack[-1], set())
+                for path in active:
+                    if path and path[0].startswith("param "):
+                        entries.add((
+                            path[0][6:], kind, line, col,
+                            path[1:] + (call_step,) + rest,
+                            sink_label, code, target,
+                        ))
+            vuln_type, severity, title, explanation, fix = \
+                _SINK_INFO[kind]
+            path = max(active, key=len) + (call_step,) + rest \
+                + (f"{Path(target).name}: {sink_label}",)
+            taint_path = " -> ".join(_shorten_path(path))
+            finding = Finding(
+                vuln_type=vuln_type,
+                severity=severity,
+                line=line,
+                col=col,
+                title=title,
+                explanation=f"{explanation} (taint: {taint_path})",
+                fix=fix,
+                code=code,
+                taint_path=taint_path,
+            )
+            entry = (target, finding)
+            if entry not in self.cross_findings:
+                self.cross_findings.append(entry)
+        return _apply_summary(
+            (params, external["entries"]), arg_taints, kw_taints, label)
 
 
 def _sanitise_call(dotted, name, taint):
@@ -999,6 +1116,180 @@ def analyze_taint(tree, source):
     ``(vuln_type, line)`` sinks whose taint a sanitiser removed.
     """
     return _Analyzer(tree, source).run()
+
+
+# -- cross-file project analysis (v7) ------------------------------------
+
+
+def _module_name(path, root):
+    """Dotted module name for a file under the scanned root."""
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError:
+        rel = Path(Path(path).name)
+    parts = list(rel.with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    return ".".join(parts)
+
+
+def analyze_project(sources, root):
+    """Cross-file taint analysis over a scanned directory.
+
+    ``sources`` maps file path -> source text; ``root`` is the
+    scanned directory used to derive module names. Returns a dict
+    path -> ``(findings, cleared)`` like :func:`analyze_taint`, or
+    ``None`` for a file that does not parse (the caller applies the
+    regex fallback). Findings include flows that cross files: a
+    tainted argument passed to an imported function whose parameter
+    reaches a sink is reported at the sink, in the callee's file,
+    with a taint path naming both files; imported helpers' return
+    summaries apply at call sites.
+
+    Resolution is deliberately pragmatic: ``import db``,
+    ``from db import find_user``, ``from pkg import db``,
+    ``from pkg.db import find_user`` and relative imports resolve
+    against files in the tree (unique basename / suffix matches
+    included). Dynamic dispatch, cross-file class instantiation
+    and third-party libraries are not followed.
+    """
+    root = Path(root)
+    trees = {}
+    modules = {}       # dotted name -> path
+    basenames = {}     # last component -> path, only when unique
+    for path, source in sources.items():
+        try:
+            trees[path] = ast.parse(source, filename=path)
+        except SyntaxError:
+            trees[path] = None
+        dotted = _module_name(path, root)
+        if dotted:
+            modules[dotted] = path
+            last = dotted.rsplit(".", 1)[-1]
+            basenames[last] = path if last not in basenames else None
+
+    def resolve_module(dotted):
+        if not dotted:
+            return None
+        if dotted in modules:
+            return modules[dotted]
+        suffix = [p for name, p in modules.items()
+                  if name.endswith("." + dotted)]
+        if len(suffix) == 1:
+            return suffix[0]
+        return basenames.get(dotted.rsplit(".", 1)[-1])
+
+    # summaries_by_path[path][func] = external summary dict
+    summaries_by_path = {path: {} for path in sources}
+    results = {}
+    for _round in range(4):
+        cross = {path: [] for path in sources}
+        new_summaries = {}
+        for path, source in sources.items():
+            tree = trees[path]
+            if tree is None:
+                results[path] = None
+                new_summaries[path] = {}
+                continue
+            ext_funcs, ext_modules = _external_maps(
+                tree, path, root, resolve_module, summaries_by_path)
+            analyzer = _Analyzer(
+                tree, source, filename=path,
+                external_functions=ext_funcs,
+                external_modules=ext_modules)
+            findings, cleared = analyzer.run()
+            results[path] = (findings, cleared)
+            for target, finding in analyzer.cross_findings:
+                cross[target].append(finding)
+            module = _module_name(path, root)
+            funcs = {}
+            for func, (params, entries) in analyzer.summaries.items():
+                funcs[func] = {
+                    "params": params,
+                    "entries": entries,
+                    "sinks": frozenset(
+                        analyzer.sink_summaries.get(func, ())),
+                    "module": module,
+                    "func": func,
+                    "path": path,
+                }
+            new_summaries[path] = funcs
+        # Merge cross-file findings into the callee file's results,
+        # preferring the longest (most complete) taint path per sink.
+        for path, extra in cross.items():
+            if not extra or results.get(path) is None:
+                continue
+            findings, cleared = results[path]
+            by_key = {(f.vuln_type, f.line): f for f in findings}
+            for finding in extra:
+                key = (finding.vuln_type, finding.line)
+                old = by_key.get(key)
+                if old is None or len(finding.taint_path) > \
+                        len(old.taint_path):
+                    by_key[key] = finding
+            results[path] = (
+                sorted(by_key.values(),
+                       key=lambda f: (f.line, f.vuln_type)),
+                cleared,
+            )
+        if new_summaries == summaries_by_path:
+            break
+        summaries_by_path = new_summaries
+    return results
+
+
+def _external_maps(tree, path, root, resolve_module, summaries_by_path):
+    """Imported-name -> summary maps for one file."""
+    ext_funcs = {}
+    ext_modules = {}
+    module = _module_name(path, root)
+    if Path(path).name == "__init__.py":
+        package = module.split(".") if module else []
+    else:
+        package = module.split(".")[:-1] if module else []
+
+    def module_funcs(dotted):
+        target = resolve_module(dotted)
+        if target is None or target == path:
+            return None
+        return summaries_by_path.get(target, {})
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                funcs = module_funcs(alias.name)
+                if funcs is None:
+                    continue
+                if alias.asname:
+                    ext_modules[alias.asname] = funcs
+                else:
+                    ext_modules[alias.name] = funcs
+                    head = alias.name.split(".")[0]
+                    head_funcs = module_funcs(head)
+                    if head_funcs is not None:
+                        ext_modules.setdefault(head, head_funcs)
+        elif isinstance(node, ast.ImportFrom):
+            base = []
+            if node.level:
+                keep = len(package) - (node.level - 1)
+                base = package[:keep] if keep > 0 else []
+            dotted = ".".join(base + ([node.module] if node.module
+                                       else []))
+            funcs = module_funcs(dotted)
+            for alias in node.names:
+                if alias.name == "*":
+                    if funcs:
+                        ext_funcs.update(funcs)
+                    continue
+                if funcs and alias.name in funcs:
+                    ext_funcs[alias.asname or alias.name] = \
+                        funcs[alias.name]
+                    continue
+                sub = module_funcs(
+                    f"{dotted}.{alias.name}" if dotted else alias.name)
+                if sub is not None:
+                    ext_modules[alias.asname or alias.name] = sub
+    return ext_funcs, ext_modules
 
 
 # -- regex fallback for unparseable files --------------------------------

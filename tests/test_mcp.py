@@ -53,7 +53,7 @@ class TestMcpProtocol(unittest.TestCase):
         self.assertEqual(result["protocolVersion"], "2025-03-26")
         self.assertIn("tools", result["capabilities"])
         self.assertEqual(result["serverInfo"]["name"], "ai-vuln-scanner")
-        self.assertEqual(result["serverInfo"]["version"], "0.6.0")
+        self.assertEqual(result["serverInfo"]["version"], "0.7.0")
 
     def test_initialize_defaults_protocol_version(self):
         response = mcp_server.handle_request(
