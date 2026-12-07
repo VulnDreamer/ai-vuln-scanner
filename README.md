@@ -444,7 +444,7 @@ authorised to test; findings are heuristic; redact secrets).
 
 ## Contributors
 
-- KeyStone / Kidani (VulnDreamer) — project owner, direction and security review
+- KeyStone (VulnDreamer) — project owner, direction and security review
 - Muse — AI assistant, built v1 scanner, rules, reports, tests and skill
 
 ## License
